@@ -53,7 +53,7 @@ function renderOpportunities() {
   $('#opportunity-result').innerHTML = ['ari', 'sam'].map(id => {
     const s = state.students[id];
     const result = opportunityCheck(s, op);
-    const explanation = result.possible ? `The listed requirements fit: ${oneDecimal(result.hoursLeft)} flexible hours and ${formatMoney(result.moneyLeft)} of weekly support remain.` : `In this example, ${s.name.toLowerCase()} ${result.reasons.join('; ')}.`;
+    const explanation = result.possible ? `The listed requirements fit: ${oneDecimal(result.hoursLeft)} flexible hours and ${formatMoney(result.moneyLeft)} of weekly support remain.` : `In this example, ${s.name} ${result.reasons.join('; ')}.`;
     return `<article class="access-card"><h3>${s.name}</h3><span class="status-pill ${result.possible ? '' : 'blocked'}">${result.possible ? 'Possible in this model' : 'Blocked in this model'}</span><p>${explanation}</p></article>`;
   }).join('');
 }
@@ -95,7 +95,7 @@ function renderSandbox() {
     const delta = value => value > .05 ? `<small>+${oneDecimal(value)}</small>` : '';
     return `<article class="sandbox-card"><h3>${student.name}</h3><div class="metric"><span>Flexible time / week</span><strong>${formatHours(t.flexible)} ${delta(timeChange)}</strong></div><div class="metric"><span>Household cushion / month</span><strong class="${ledger.cushion < 0 ? 'negative' : ''}">${formatMoney(ledger.cushion)} ${moneyChange > 0 ? `<small>+${formatMoney(moneyChange)}</small>` : ''}</strong></div><div class="metric"><span>School lab + advisor</span><strong>${student.lab && student.advisor ? 'Both available' : student.lab || student.advisor ? 'One available' : 'Neither available'}</strong></div><p class="opportunity-summary"><strong>${op.title}:</strong> ${check.possible ? 'possible under these requirements' : `blocked — ${check.reasons.join('; ')}`}</p></article>`;
   });
-  const timing = state.horizon === 'now' ? 'The policies have not rolled out today, so the starting numbers still apply.' : state.selectedPolicies.length ? 'Only the chosen, assumed policy effects are applied to Sam. Other people and neighborhood-wide effects are outside this model.' : 'No policy selected yet. Add an experiment above or edit the assumptions below.';
+  const timing = state.horizon === 'now' ? 'The policies have not rolled out today, so your current student inputs still apply.' : state.selectedPolicies.length ? 'Only the chosen, assumed policy effects are applied to Sam. Other people and neighborhood-wide effects are outside this model.' : 'No policy selected yet. Add an experiment above or edit the assumptions below.';
   $('#sandbox-result').innerHTML = cards.join('') + `<div class="sandbox-note">${timing}</div>`;
 }
 
@@ -108,9 +108,18 @@ function renderNotebook() {
   $('#policy-inputs').innerHTML = `<div class="input-group"><h3>Shared budget + housing</h3>${numberField('Budget points','policy.budget',state.policy.budget,30)}${numberField('Housing points','policy.housing.cost',state.policy.housing.cost,30)}${numberField('Assumed rent reduction ($/month)','policy.housing.rentReduction',state.policy.housing.rentReduction,5000)}${numberField('Rollout (months)','policy.housing.months',state.policy.housing.months,120)}</div><div class="input-group"><h3>Transit + school</h3>${numberField('Transit points','policy.transit.cost',state.policy.transit.cost,30)}${numberField('Commute reduction (min/way)','policy.transit.commuteReduction',state.policy.transit.commuteReduction,180)}${numberField('Transport reduction ($/month)','policy.transit.transportReduction',state.policy.transit.transportReduction,5000)}${numberField('Rollout (months)','policy.transit.months',state.policy.transit.months,120)}${numberField('School points','policy.school.cost',state.policy.school.cost,30)}${numberField('School rollout (months)','policy.school.months',state.policy.school.months,120)}</div>`;
 }
 
+function syncNotebook() {
+  document.querySelectorAll('#model-notebook [data-path]').forEach(input => {
+    const value = input.dataset.path.split('.').reduce((object, key) => object[key], state);
+    if (input.type === 'checkbox') input.checked = value;
+    else if (input !== document.activeElement) input.value = value;
+  });
+}
+
 function renderAll({ notebook = false } = {}) {
   renderHero(); renderTime(); renderLedger(); renderOpportunities(); renderPolicies(); renderSandbox();
   if (notebook) renderNotebook();
+  else syncNotebook();
 }
 
 function setDeep(path, value) { const parts = path.split('.'); let target = state; for (const part of parts.slice(0,-1)) target = target[part]; target[parts.at(-1)] = value; }
