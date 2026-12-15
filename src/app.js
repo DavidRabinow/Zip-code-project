@@ -1,174 +1,189 @@
-import { BASE_STUDENTS, COMMON, HOUSING_CHOICES, OPPORTUNITIES, cloneInitialState, weeklyTime, householdLedger, opportunityCheck, policyCost, withPolicies, formatMoney, formatHours } from './model.js';
+import { COMMON, HOUSING_CHOICES, OPPORTUNITIES, cloneInitialState, weeklyTime, householdLedger, opportunityCheck, policyCost, withPolicies, formatMoney } from './model.js';
 
 let state = cloneInitialState();
-let openingAnswer = null;
-let policyAnswer = null;
-const $ = (selector) => document.querySelector(selector);
-const oneDecimal = (number) => number.toFixed(1);
+state.horizon = 'now';
+let step = 'home';
+let prediction = null;
+let policyMessage = '';
+const $ = selector => document.querySelector(selector);
+const homeOrder = ['far', 'current', 'near'];
+const homeNames = { far: 'farther away', current: 'in the middle', near: 'closer to school' };
+const policyCards = {
+  housing: { title: 'More homes', detail: p => `Suppose rent falls ${formatMoney(p.rentReduction)} / month`, note: 'Takes time to build' },
+  transit: { title: 'Better bus', detail: p => `Suppose each trip saves ${p.commuteReduction} min`, note: 'Only helps this route' },
+  school: { title: 'More school places', detail: () => 'Suppose lab + advisor open', note: 'Needs staff and space' }
+};
 
-function renderHero() {
-  for (const id of ['ari', 'sam']) {
-    const s = state.students[id];
-    $(`.${id}-card .student-facts`).innerHTML = `<span>${s.commute} min <small>one-way commute</small></span><span>${formatMoney(s.support)} <small>weekly support</small></span>`;
-  }
-  if (!openingAnswer) return;
-  const ari = weeklyTime(state.students.ari).flexible;
-  const sam = weeklyTime(state.students.sam).flexible;
-  const actual = Math.abs(ari - sam) < .05 ? 'same' : ari > sam ? 'ari' : 'sam';
-  const label = actual === 'same' ? 'about the same' : actual === 'ari' ? 'Ari' : 'Sam';
-  $('#opening-feedback').textContent = `${openingAnswer === actual ? 'Yes.' : 'In this version, no.'} ${label} has more flexible time: ${oneDecimal(ari)} versus ${oneDecimal(sam)} hours. Scroll to see why.`;
-  document.querySelectorAll('[data-predict]').forEach(button => button.classList.toggle('selected', button.dataset.predict === openingAnswer));
+function shownSam() {
+  return step === 'policies' ? withPolicies(state.students.sam, state.selectedPolicies, state.policy, state.horizon) : state.students.sam;
 }
 
-function timeCard(student) {
-  const t = weeklyTime(student);
-  const fixedWidth = (t.fixed / 168) * 100;
-  const demandsWidth = (Math.min(t.demands, 168 - t.fixed) / 168) * 100;
-  const freeWidth = (t.flexible / 168) * 100;
-  return `<article class="time-card"><div class="time-head"><h3>${student.name}'s week</h3><strong>${oneDecimal(t.flexible)} <small>flexible hr</small></strong></div><div class="time-bar" role="img" aria-label="${student.name}: ${oneDecimal(t.fixed)} fixed hours, ${oneDecimal(t.demands)} hours of commute, work, and responsibilities, and ${oneDecimal(t.flexible)} flexible hours"><span class="fixed" style="width:${fixedWidth}%"></span><span class="demands" style="width:${demandsWidth}%"></span><span class="free" style="width:${freeWidth}%"></span></div><div class="bar-key"><span style="--key-color:#aab8b2">Sleep, school, study, care</span><span style="--key-color:#ca603d">Commute + other demands</span><span style="--key-color:#1c786d">Flexible</span></div><p class="time-detail">Commute: ${oneDecimal(t.commute)} hr · Paid work: ${student.work} hr · Home responsibilities: ${student.responsibilities} hr${t.overflow ? ` · ${oneDecimal(t.overflow)} hr over a 168-hour week` : ''}</p></article>`;
+function renderHome() {
+  const choice = state.housingChoice;
+  $('#home-name').textContent = choice ? homeNames[choice] : 'with a custom trip';
+  $('#home-range').value = choice ? homeOrder.indexOf(choice) : 1;
+  document.querySelectorAll('[data-home]').forEach(button => button.classList.toggle('active', button.dataset.home === choice));
+  const sam = state.students.sam;
+  const base = HOUSING_CHOICES.current;
+  const rentDifference = sam.housing - base.housing;
+  const tripDifference = sam.commute - base.commute;
+  let message = 'At the middle home, Sam pays $1,450 each month and travels 55 minutes each way.';
+  if (choice !== 'current') {
+    const rentWord = rentDifference > 0 ? `${formatMoney(rentDifference)} more rent` : `${formatMoney(-rentDifference)} less rent`;
+    const tripWord = tripDifference > 0 ? `${tripDifference} more minutes each way` : `${-tripDifference} fewer minutes each way`;
+    message = `This place means <strong>${rentWord}</strong> and <strong>${tripWord}</strong> than the middle home. Sam's ability did not change.`;
+  }
+  $('#home-lesson').innerHTML = message;
+  $('#predict-feedback').textContent = prediction ? prediction === 'trip' ? 'Yes. The trip and rent change in this example. Sam’s talent does not.' : 'Look again: moving home changes the trip and rent here, not Sam’s talent.' : 'Choose a guess.';
+  document.querySelectorAll('[data-predict]').forEach(button => button.classList.toggle('active', button.dataset.predict === prediction));
 }
 
 function renderTime() {
-  $('#time-comparison').innerHTML = timeCard(state.students.ari) + timeCard(state.students.sam);
-  document.querySelectorAll('[data-commute]').forEach(button => button.classList.toggle('active', Number(button.dataset.commute) === state.students.sam.commute));
-}
-
-function ledgerCard(student) {
-  const ledger = householdLedger(student);
-  return `<article class="ledger-card"><h3>${student.name}'s household</h3><div class="ledger-row"><span>Monthly income after tax</span><strong>${formatMoney(student.income)}</strong></div><div class="ledger-row"><span>Housing + utilities</span><strong>−${formatMoney(student.housing)}</strong></div><div class="ledger-row"><span>Other essentials</span><strong>−${formatMoney(student.essentials)}</strong></div><div class="ledger-row"><span>Transport</span><strong>−${formatMoney(student.transport)}</strong></div><div class="ledger-total"><span>Monthly cushion</span><strong class="${ledger.cushion < 0 ? 'negative' : ''}">${formatMoney(ledger.cushion)}</strong></div><p class="time-detail">Housing is ${oneDecimal(ledger.housingShare)}% of this household's income.</p></article>`;
-}
-
-function renderLedger() {
-  $('#ledger-comparison').innerHTML = ledgerCard(state.students.ari) + ledgerCard(state.students.sam);
-  document.querySelectorAll('[data-housing]').forEach(button => button.classList.toggle('active', button.dataset.housing === state.housingChoice));
   const sam = state.students.sam;
-  const cushion = householdLedger(sam).cushion;
-  const hours = weeklyTime(sam).flexible;
-  $('#housing-takeaway').textContent = `${sam.name}'s selected home leaves ${formatMoney(cushion)} per month after the listed costs and ${oneDecimal(hours)} flexible hours per week. A different address changes both ledgers in this example.`;
+  $('#commute-range').value = Math.max(10, Math.min(90, sam.commute));
+  $('#work-range').value = sam.work;
+  $('#commute-value').textContent = `${sam.commute} min`;
+  $('#work-value').textContent = `${sam.work} hr / week`;
+  const tripHours = weeklyTime(sam).commute;
+  $('#time-lesson').innerHTML = `That trip uses <strong>${tripHours.toFixed(1)} hours each week</strong>. Add ${sam.work} hours of paid work, and Sam has <strong>${weeklyTime(sam).flexible.toFixed(1)} free hours</strong> left. This is a simple weekly clock, not a judgment about work.`;
 }
 
-function renderOpportunities() {
-  $('#opportunity-list').innerHTML = OPPORTUNITIES.map(op => `<button type="button" class="opportunity-card ${state.selectedOpportunity === op.id ? 'active' : ''}" data-opportunity="${op.id}" aria-pressed="${state.selectedOpportunity === op.id}"><span><strong>${op.title}</strong><small>${op.subtitle}</small></span><span class="requirements">${op.hours} hr / week · $${op.fee} / week${op.resource ? `<br />Needs ${op.resourceLabel}` : '<br />Open enrollment in this example'}</span><span class="arrow" aria-hidden="true">↗</span></button>`).join('');
+function renderActivities() {
   const op = OPPORTUNITIES.find(item => item.id === state.selectedOpportunity);
-  $('#opportunity-result').innerHTML = ['ari', 'sam'].map(id => {
-    const s = state.students[id];
-    const result = opportunityCheck(s, op);
-    const explanation = result.possible ? `The listed requirements fit: ${oneDecimal(result.hoursLeft)} flexible hours and ${formatMoney(result.moneyLeft)} of weekly support remain.` : `In this example, ${s.name} ${result.reasons.join('; ')}.`;
-    return `<article class="access-card"><h3>${s.name}</h3><span class="status-pill ${result.possible ? '' : 'blocked'}">${result.possible ? 'Possible in this model' : 'Blocked in this model'}</span><p>${explanation}</p></article>`;
-  }).join('');
+  const sam = state.students.sam;
+  $('#activity-options').innerHTML = OPPORTUNITIES.map(item => `<button type="button" data-activity="${item.id}" class="${item.id === op.id ? 'active' : ''}" aria-pressed="${item.id === op.id}"><span>${item.title}</span><small>${item.hours} hr · $${item.fee} / week</small></button>`).join('');
+  $('#support-range').value = sam.support;
+  $('#support-value').textContent = `${formatMoney(sam.support)} / week`;
+  const switchButton = $('#lab-toggle');
+  if (op.resource) {
+    const isOpen = sam[op.resource];
+    switchButton.hidden = false;
+    switchButton.dataset.resource = op.resource;
+    switchButton.setAttribute('aria-pressed', String(isOpen));
+    switchButton.innerHTML = `${op.resource === 'lab' ? 'School lab' : 'Advisor'}: ${isOpen ? 'open' : 'not available'} <span>Change ↗</span>`;
+  } else switchButton.hidden = true;
+  const check = opportunityCheck(sam, op);
+  const missing = [];
+  if (weeklyTime(sam).flexible < op.hours) missing.push('more time');
+  if (sam.support < op.fee) missing.push(`${formatMoney(op.fee - sam.support)} more support`);
+  if (op.resource && !sam[op.resource]) missing.push(op.resource === 'lab' ? 'a lab place' : 'an advisor');
+  $('#access-lesson').innerHTML = check.possible ? `<strong>Sam can try ${op.title.toLowerCase()}</strong> in this small model. Having a place does not guarantee success.` : `<strong>Not yet.</strong> Sam needs ${missing.join(', ')}. Change a control and see what remains.`;
 }
-
-const policyInfo = {
-  housing: { title: 'Build more homes', type: 'HOUSING SUPPLY', direct: ['money'], summary: p => `Suppose Sam's rent falls by ${formatMoney(p.rentReduction)} per month after new homes are completed.`, constraint: 'Construction takes time; local rent effects are uncertain.' },
-  transit: { title: 'Improve a transit route', type: 'PUBLIC TRANSIT', direct: ['time', 'money'], summary: p => `Suppose Sam saves ${p.commuteReduction} minutes each way and ${formatMoney(p.transportReduction)} per month.`, constraint: 'Only helps riders reached by this route; service needs ongoing support.' },
-  school: { title: 'Expand school offerings', type: 'SCHOOL FUNDING', direct: ['access'], summary: () => 'Suppose a lab place and an advisor become available to Sam.', constraint: 'Funding needs staff, space, and time; a place does not guarantee participation.' }
-};
 
 function renderPolicies() {
-  $('#budget-total').textContent = state.policy.budget;
-  $('#policy-list').innerHTML = Object.entries(policyInfo).map(([id, info]) => {
-    const p = state.policy[id];
-    const selected = state.selectedPolicies.includes(id);
-    return `<article class="policy-card ${selected ? 'selected' : ''}"><div><span class="policy-type">${info.type}</span><h3>${info.title}</h3><p>${info.summary(p)}</p><small>${p.months} month illustrative rollout · ${info.constraint}</small></div><div class="policy-actions"><span class="policy-cost">${p.cost} <small>points</small></span><button type="button" data-policy="${id}" aria-pressed="${selected}">${selected ? 'Remove −' : 'Test idea +'}</button></div></article>`;
-  }).join('');
+  $('#policy-title').textContent = `You have ${state.policy.budget} budget points.`;
+  $('#policy-options').innerHTML = Object.entries(policyCards).map(([id, info]) => `<button type="button" data-policy="${id}" class="${state.selectedPolicies.includes(id) ? 'active' : ''}" aria-pressed="${state.selectedPolicies.includes(id)}"><span><strong>${info.title}</strong><small>${info.detail(state.policy[id])} · ${info.note}</small></span><b>${state.policy[id].cost} pts ${state.selectedPolicies.includes(id) ? '✓' : '+'}</b></button>`).join('');
   const used = policyCost(state.selectedPolicies, state.policy);
-  $('#budget-remaining').textContent = `${used} / ${state.policy.budget} points`;
-  $('#budget-fill').style.width = `${state.policy.budget > 0 ? Math.min(100, used / state.policy.budget * 100) : 0}%`;
-  $('#policy-prompt').textContent = state.activePolicy ? `What changes directly if you test “${policyInfo[state.activePolicy].title}”?` : 'Choose a policy below, then predict what moves first.';
-  document.querySelectorAll('[data-policy-predict]').forEach(button => button.classList.toggle('selected', button.dataset.policyPredict === policyAnswer));
+  $('#budget-used').textContent = `${used} / ${state.policy.budget}`;
+  $('#budget-bar-fill').style.width = `${state.policy.budget ? Math.min(100, used / state.policy.budget * 100) : 0}%`;
+  document.querySelectorAll('[data-horizon]').forEach(button => button.classList.toggle('active', button.dataset.horizon === state.horizon));
+  const defaultMessage = state.selectedPolicies.length ? state.horizon === 'now' ? 'Today, nothing has arrived yet. Try “After changes arrive.”' : 'These are “what if” effects, not promises. Some changes may still leave an activity out of reach.' : 'Choose one or two changes. The points cannot cover all three.';
+  $('#policy-lesson').textContent = policyMessage || defaultMessage;
 }
 
-function renderSandbox() {
-  document.querySelectorAll('[data-horizon]').forEach(button => button.classList.toggle('active', button.dataset.horizon === state.horizon));
-  const baseSam = state.students.sam;
-  const sam = withPolicies(baseSam, state.selectedPolicies, state.policy, state.horizon);
+function renderResults() {
+  const ari = state.students.ari;
+  const sam = shownSam();
+  const aTime = weeklyTime(ari).flexible;
+  const sTime = weeklyTime(sam).flexible;
+  const aMoney = householdLedger(ari).cushion;
+  const sMoney = householdLedger(sam).cushion;
   const op = OPPORTUNITIES.find(item => item.id === state.selectedOpportunity);
-  const cards = [state.students.ari, sam].map(student => {
-    const t = weeklyTime(student);
-    const ledger = householdLedger(student);
-    const check = opportunityCheck(student, op);
-    const isSam = student.name === 'Sam';
-    const baseTime = weeklyTime(baseSam).flexible;
-    const baseCushion = householdLedger(baseSam).cushion;
-    const timeChange = isSam && state.horizon === 'later' ? t.flexible - baseTime : 0;
-    const moneyChange = isSam && state.horizon === 'later' ? ledger.cushion - baseCushion : 0;
-    const delta = value => value > .05 ? `<small>+${oneDecimal(value)}</small>` : '';
-    return `<article class="sandbox-card"><h3>${student.name}</h3><div class="metric"><span>Flexible time / week</span><strong>${formatHours(t.flexible)} ${delta(timeChange)}</strong></div><div class="metric"><span>Household cushion / month</span><strong class="${ledger.cushion < 0 ? 'negative' : ''}">${formatMoney(ledger.cushion)} ${moneyChange > 0 ? `<small>+${formatMoney(moneyChange)}</small>` : ''}</strong></div><div class="metric"><span>School lab + advisor</span><strong>${student.lab && student.advisor ? 'Both available' : student.lab || student.advisor ? 'One available' : 'Neither available'}</strong></div><p class="opportunity-summary"><strong>${op.title}:</strong> ${check.possible ? 'possible under these requirements' : `blocked — ${check.reasons.join('; ')}`}</p></article>`;
-  });
-  const timing = state.horizon === 'now' ? 'The policies have not rolled out today, so your current student inputs still apply.' : state.selectedPolicies.length ? 'Only the chosen, assumed policy effects are applied to Sam. Other people and neighborhood-wide effects are outside this model.' : 'No policy selected yet. Add an experiment above or edit the assumptions below.';
-  $('#sandbox-result').innerHTML = cards.join('') + `<div class="sandbox-note">${timing}</div>`;
+  const aCan = opportunityCheck(ari, op).possible;
+  const sCan = opportunityCheck(sam, op).possible;
+  $('#ari-trip').textContent = `${ari.commute} min`;
+  $('#sam-trip').textContent = `${sam.commute} min`;
+  $('#ari-time').textContent = `${aTime.toFixed(1)} hr`;
+  $('#sam-time').textContent = `${sTime.toFixed(1)} hr`;
+  $('#ari-money').textContent = formatMoney(aMoney);
+  $('#sam-money').textContent = formatMoney(sMoney);
+  $('#activity-name').textContent = op.title;
+  $('#ari-activity').textContent = aCan ? 'Can try' : 'Not yet';
+  $('#sam-activity').textContent = sCan ? 'Can try' : 'Not yet';
+  $('#ari-bar').style.width = `${Math.min(100, aTime / 40 * 100)}%`;
+  $('#sam-bar').style.width = `${Math.min(100, sTime / 40 * 100)}%`;
+  $('#mobile-time').textContent = `${sTime.toFixed(1)} free hr`;
+  $('#mobile-money').textContent = `${formatMoney(sMoney)} left`;
+  $('#mobile-access').textContent = `${op.title}: ${sCan ? 'yes' : 'no'}`;
+  const explanations = {
+    home: 'The address changes Sam’s rent and school trip here. It does not change Sam’s ability or automatically change family support.',
+    time: 'A longer trip or more work uses hours that cannot also go to an activity. The model does not say how Sam chooses to spend free time.',
+    access: sCan ? `Sam has enough time, support, and school access to try ${op.title.toLowerCase()}.` : `Sam cannot try ${op.title.toLowerCase()} yet under these example rules. The box on the left shows what is missing.`,
+    policies: state.horizon === 'now' ? 'Selected changes have not arrived today.' : 'This shows the assumed effects after rollout. It is not a forecast for a real place.'
+  };
+  $('#result-why').textContent = explanations[step];
 }
 
 const studentFields = [
-  ['income','Monthly income after tax ($)'],['housing','Monthly housing ($)'],['essentials','Other essentials ($)'],['transport','Monthly transport ($)'],['commute','One-way commute (min)'],['responsibilities','Home responsibilities (hr/week)'],['work','Paid work (hr/week)'],['support','Activity support ($/week)'],['lab','School lab available'],['advisor','Advisor available']
+  ['income','Monthly income after tax ($)'],['housing','Monthly housing ($)'],['essentials','Other essentials ($)'],['transport','Monthly transport ($)'],['commute','One-way trip (min)'],['responsibilities','Home care (hr/week)'],['work','Paid work (hr/week)'],['support','Activity support ($/week)'],['lab','Lab place available'],['advisor','Advisor available']
 ];
-function numberField(label, path, value, max = 10000) { return `<label class="input-field"><span>${label}</span><input type="number" min="0" max="${max}" step="1" value="${value}" data-path="${path}" /></label>`; }
-function renderNotebook() {
-  $('#student-inputs').innerHTML = ['ari','sam'].map(id => `<div class="input-group"><h3>${state.students[id].name}</h3>${studentFields.map(([key,label]) => typeof state.students[id][key] === 'boolean' ? `<label class="input-field"><span>${label}</span><input type="checkbox" data-path="students.${id}.${key}" ${state.students[id][key] ? 'checked' : ''} /></label>` : numberField(label, `students.${id}.${key}`, state.students[id][key], key === 'commute' ? 180 : 10000)).join('')}</div>`).join('');
-  $('#policy-inputs').innerHTML = `<div class="input-group"><h3>Shared budget + housing</h3>${numberField('Budget points','policy.budget',state.policy.budget,30)}${numberField('Housing points','policy.housing.cost',state.policy.housing.cost,30)}${numberField('Assumed rent reduction ($/month)','policy.housing.rentReduction',state.policy.housing.rentReduction,5000)}${numberField('Rollout (months)','policy.housing.months',state.policy.housing.months,120)}</div><div class="input-group"><h3>Transit + school</h3>${numberField('Transit points','policy.transit.cost',state.policy.transit.cost,30)}${numberField('Commute reduction (min/way)','policy.transit.commuteReduction',state.policy.transit.commuteReduction,180)}${numberField('Transport reduction ($/month)','policy.transit.transportReduction',state.policy.transit.transportReduction,5000)}${numberField('Rollout (months)','policy.transit.months',state.policy.transit.months,120)}${numberField('School points','policy.school.cost',state.policy.school.cost,30)}${numberField('School rollout (months)','policy.school.months',state.policy.school.months,120)}</div>`;
+function numberField(label, path, value) { return `<label class="input-field">${label}<input type="number" min="0" max="10000" step="1" data-path="${path}" value="${value}" /></label>`; }
+function renderInputs() {
+  $('#student-inputs').innerHTML = ['ari','sam'].map(id => `<div class="input-group"><h4>${state.students[id].name}</h4>${studentFields.map(([key,label]) => typeof state.students[id][key] === 'boolean' ? `<label class="input-field">${label}<input type="checkbox" data-path="students.${id}.${key}" ${state.students[id][key] ? 'checked' : ''} /></label>` : numberField(label, `students.${id}.${key}`, state.students[id][key])).join('')}</div>`).join('');
+  $('#policy-inputs').innerHTML = `<div class="input-group"><h4>Budget + housing</h4>${numberField('Budget points','policy.budget',state.policy.budget)}${numberField('Housing points','policy.housing.cost',state.policy.housing.cost)}${numberField('Rent reduction ($/month)','policy.housing.rentReduction',state.policy.housing.rentReduction)}${numberField('Housing rollout (months)','policy.housing.months',state.policy.housing.months)}</div><div class="input-group"><h4>Transit + school</h4>${numberField('Transit points','policy.transit.cost',state.policy.transit.cost)}${numberField('Trip reduction (min/way)','policy.transit.commuteReduction',state.policy.transit.commuteReduction)}${numberField('Transport saving ($/month)','policy.transit.transportReduction',state.policy.transit.transportReduction)}${numberField('Transit rollout (months)','policy.transit.months',state.policy.transit.months)}${numberField('School points','policy.school.cost',state.policy.school.cost)}${numberField('School rollout (months)','policy.school.months',state.policy.school.months)}</div>`;
 }
-
-function syncNotebook() {
-  document.querySelectorAll('#model-notebook [data-path]').forEach(input => {
-    const value = input.dataset.path.split('.').reduce((object, key) => object[key], state);
+function syncInputs() {
+  document.querySelectorAll('[data-path]').forEach(input => {
+    const value = input.dataset.path.split('.').reduce((object,key) => object[key], state);
     if (input.type === 'checkbox') input.checked = value;
     else if (input !== document.activeElement) input.value = value;
   });
 }
-
-function renderAll({ notebook = false } = {}) {
-  renderHero(); renderTime(); renderLedger(); renderOpportunities(); renderPolicies(); renderSandbox();
-  if (notebook) renderNotebook();
-  else syncNotebook();
+function render() { renderHome(); renderTime(); renderActivities(); renderPolicies(); renderResults(); syncInputs(); }
+function chooseStep(next) {
+  step = next;
+  document.querySelectorAll('[data-step]').forEach(button => button.classList.toggle('active', button.dataset.step === next));
+  document.querySelectorAll('[data-panel]').forEach(panel => { const active = panel.dataset.panel === next; panel.hidden = !active; panel.classList.toggle('active',active); });
+  policyMessage = '';
+  render();
 }
+function setDeep(path,value) { const parts=path.split('.'); let target=state; for (const part of parts.slice(0,-1)) target=target[part]; target[parts.at(-1)]=value; }
+function chooseHome(id) { Object.assign(state.students.sam,HOUSING_CHOICES[id]); state.housingChoice=id; render(); }
 
-function setDeep(path, value) { const parts = path.split('.'); let target = state; for (const part of parts.slice(0,-1)) target = target[part]; target[parts.at(-1)] = value; }
+$('#start').addEventListener('click', () => {
+  $('#landing').classList.add('leaving');
+  const delay = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 440;
+  setTimeout(() => { $('#landing').hidden=true; $('#play').hidden=false; $('#play').scrollIntoView(); $('[data-step="home"]').focus(); }, delay);
+});
+$('#open-method').addEventListener('click', () => $('#method-dialog').showModal());
+$('#close-method').addEventListener('click', () => $('#method-dialog').close());
+$('#method-dialog').addEventListener('click', event => { if (event.target === $('#method-dialog')) $('#method-dialog').close(); });
+$('#home-range').addEventListener('input', event => chooseHome(homeOrder[Number(event.target.value)]));
+$('#commute-range').addEventListener('input', event => { state.students.sam.commute=Number(event.target.value); state.housingChoice=null; render(); });
+$('#work-range').addEventListener('input', event => { state.students.sam.work=Number(event.target.value); render(); });
+$('#support-range').addEventListener('input', event => { state.students.sam.support=Number(event.target.value); render(); });
+$('#lab-toggle').addEventListener('click', event => { const resource=event.currentTarget.dataset.resource; state.students.sam[resource]=!state.students.sam[resource]; render(); });
+$('#reset').addEventListener('click', () => { state=cloneInitialState(); state.horizon='now'; prediction=null; policyMessage=''; renderInputs(); render(); });
 
 document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
-  if (button.dataset.predict) { openingAnswer = button.dataset.predict; renderHero(); return; }
-  if (button.dataset.commute) { state.students.sam.commute = Number(button.dataset.commute); state.housingChoice = null; renderAll(); return; }
-  if (button.dataset.housing) { Object.assign(state.students.sam, HOUSING_CHOICES[button.dataset.housing]); state.housingChoice = button.dataset.housing; renderAll(); return; }
-  if (button.dataset.opportunity) { state.selectedOpportunity = button.dataset.opportunity; renderAll(); return; }
-  if (button.dataset.policyPredict) {
-    policyAnswer = button.dataset.policyPredict;
-    const active = state.activePolicy;
-    const good = active && policyInfo[active].direct.includes(policyAnswer);
-    $('#policy-feedback').textContent = !active ? 'Choose a policy first.' : `${good ? 'Yes.' : 'Look again.'} ${policyInfo[active].direct.map(x => x === 'access' ? 'school access' : x).join(' and ')} change${policyInfo[active].direct.length > 1 ? '' : 's'} directly in this model. Other outcomes can change only if their requirements are met.`;
-    renderPolicies(); return;
-  }
+  if (button.dataset.step) { chooseStep(button.dataset.step); return; }
+  if (button.dataset.home) { chooseHome(button.dataset.home); return; }
+  if (button.dataset.predict) { prediction=button.dataset.predict; renderHome(); return; }
+  if (button.dataset.activity) { state.selectedOpportunity=button.dataset.activity; render(); return; }
   if (button.dataset.policy) {
-    const id = button.dataset.policy;
-    state.activePolicy = id; policyAnswer = null;
-    const selected = state.selectedPolicies.includes(id);
-    if (selected) state.selectedPolicies = state.selectedPolicies.filter(item => item !== id);
-    else if (policyCost([...state.selectedPolicies,id], state.policy) <= state.policy.budget) state.selectedPolicies.push(id);
-    else $('#policy-feedback').textContent = `That combination costs more than ${state.policy.budget} points. Remove an idea or edit the budget.`;
-    renderAll();
-    if (selected || state.selectedPolicies.includes(id)) $('#policy-feedback').textContent = `Now predict what “${policyInfo[id].title}” changes directly.`;
-    return;
+    const id=button.dataset.policy;
+    if (state.selectedPolicies.includes(id)) { state.selectedPolicies=state.selectedPolicies.filter(item=>item!==id); policyMessage=''; }
+    else if (policyCost([...state.selectedPolicies,id],state.policy) > state.policy.budget) policyMessage=`That would exceed ${state.policy.budget} points. Remove a change first.`;
+    else { state.selectedPolicies.push(id); state.horizon='later'; policyMessage=''; }
+    render(); return;
   }
-  if (button.dataset.horizon) { state.horizon = button.dataset.horizon; renderSandbox(); document.querySelectorAll('[data-horizon]').forEach(item => item.classList.toggle('active', item.dataset.horizon === state.horizon)); return; }
-  if (button.id === 'reset-all') { state = cloneInitialState(); openingAnswer = null; policyAnswer = null; $('#opening-feedback').textContent = 'Choose an answer to reveal the calendars.'; $('#policy-feedback').textContent = 'Choose a policy to begin.'; document.querySelectorAll('[data-predict],[data-policy-predict]').forEach(item => item.classList.remove('selected')); renderAll({ notebook: true }); }
+  if (button.dataset.horizon) { state.horizon=button.dataset.horizon; policyMessage=''; render(); }
 });
-
 document.addEventListener('input', event => {
-  const input = event.target.closest('[data-path]');
-  if (!input || input.type === 'checkbox') return;
-  const value = Number(input.value);
-  if (!Number.isFinite(value) || value < 0) return;
-  setDeep(input.dataset.path, value);
-  if (input.dataset.path.startsWith('students.sam.')) state.housingChoice = null;
-  // If a cost edit would exceed the budget, remove the last selected policy.
-  while (policyCost(state.selectedPolicies, state.policy) > state.policy.budget && state.selectedPolicies.length) state.selectedPolicies.pop();
-  renderAll();
+  const input=event.target.closest('[data-path]');
+  if (!input || input.type==='checkbox') return;
+  const value=Number(input.value);
+  if (!Number.isFinite(value) || value<0) return;
+  setDeep(input.dataset.path,value);
+  if (input.dataset.path==='students.sam.housing' || input.dataset.path==='students.sam.commute') state.housingChoice=null;
+  while (policyCost(state.selectedPolicies,state.policy)>state.policy.budget && state.selectedPolicies.length) state.selectedPolicies.pop();
+  render();
 });
 document.addEventListener('change', event => {
-  const input = event.target.closest('input[type="checkbox"][data-path]');
+  const input=event.target.closest('input[type="checkbox"][data-path]');
   if (!input) return;
-  setDeep(input.dataset.path, input.checked);
-  renderAll();
+  setDeep(input.dataset.path,input.checked); render();
 });
-
-renderAll({ notebook: true });
+renderInputs(); render();
